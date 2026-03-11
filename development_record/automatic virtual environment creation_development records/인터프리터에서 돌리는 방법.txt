@@ -1,0 +1,17 @@
+인터프리터에서 돌리는 방법
+import runpy
+runpy.run_path("C:/PYTH/venv311/Scripts/test.py")
+
+딕셔너리 생략하고 출력
+_ = runpy.run_path("C:/PYTH/venv311/Scripts/test.py")
+
+
+
+인터프리터 안에서 코드 작성 방법
+code = """print("안녕하세요!")
+for i in range(3):
+    print("반복:", i)
+"""
+
+with open("test2.py", "w", encoding="utf-8") as f:
+    f.write(code)

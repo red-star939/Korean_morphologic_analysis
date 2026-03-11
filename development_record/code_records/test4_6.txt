@@ -1,0 +1,485 @@
+# morph_rigorous.py
+# 실전용 형태소 전처리 + 불규칙 복원(우선순위 보강)
+# Python 3.8+
+
+import os, json, re, unicodedata
+
+# -------------------------
+# 설정: data 폴더와 파일
+# -------------------------
+
+BASE_DIR = r"C:\PYTH\tokenizer"
+JOSA_FILE = os.path.join(BASE_DIR, "josa96.txt")
+EOMI_FILE = os.path.join(BASE_DIR, "eomi152.txt")
+IRREGULAR_FILE = os.path.join(BASE_DIR, "irregular.json")
+
+
+# -------------------------
+# 유틸: 안전한 파일 로드
+# -------------------------
+# === 안전하게 텍스트 파일 읽기 (여러 인코딩 시도) ===
+def load_list_safe(path):
+    if not os.path.exists(path):
+        raise FileNotFoundError(f"파일을 찾을 수 없습니다: {path}")
+    for enc in ("utf-8-sig", "utf-8", "cp949", "euc-kr"):
+        try:
+            with open(path, "r", encoding=enc) as f:
+                return [line.strip() for line in f if line.strip()]
+        except UnicodeDecodeError:
+            continue
+    raise ValueError(f"파일 인코딩을 읽을 수 없습니다: {path}")
+
+
+def load_irregular(path=IRREGULAR_FILE):
+    if os.path.exists(path):
+        with open(path, "r", encoding="utf-8") as f:
+            return json.load(f)
+    # 파일 없을 때 사용할 기본 사전 (실무에선 확장 권장)
+    return {
+      "ㅅ불규칙": ["짓다","낫다","붓다","젓다"],
+      "ㄷ불규칙": ["걷다","묻다","듣다","싣다"],
+      "ㅂ불규칙": ["돕다","곱다"],
+      "르불규칙": ["다르다","부르다","모르다","푸르다","빠르다"],
+      "우불규칙": ["푸다"],
+      "여불규칙": ["하다"],
+      "ㅎ불규칙": ["하얗다","노랗다","그렇다","까맣다"]
+    }
+
+# -------------------------
+# 한글 음절 분해/조합 도구
+# -------------------------
+CHOS = ["ㄱ","ㄲ","ㄴ","ㄷ","ㄸ","ㄹ","ㅁ","ㅂ","ㅃ","ㅅ","ㅆ","ㅇ","ㅈ","ㅉ","ㅊ","ㅋ","ㅌ","ㅍ","ㅎ"]
+JUNGS = ["ㅏ","ㅐ","ㅑ","ㅒ","ㅓ","ㅔ","ㅕ","ㅖ","ㅗ","ㅘ","ㅙ","ㅚ","ㅛ","ㅜ","ㅝ","ㅞ","ㅟ","ㅠ","ㅡ","ㅢ","ㅣ"]
+JONGS = ["", "ㄱ","ㄲ","ㄳ","ㄴ","ㄵ","ㄶ","ㄷ","ㄹ","ㄺ","ㄻ","ㄼ","ㄽ","ㄾ","ㄿ","ㅀ","ㅁ","ㅂ","ㅄ","ㅅ","ㅆ","ㅇ","ㅈ","ㅊ","ㅋ","ㅌ","ㅍ","ㅎ"]
+
+def decompose(ch):
+    if not ch or len(ch)!=1:
+        return (ch,"","")
+    code = ord(ch)
+    if not (0xAC00 <= code <= 0xD7A3):
+        return (ch,"","")
+    s_index = code - 0xAC00
+    cho = CHOS[s_index // (21*28)]
+    jung = JUNGS[(s_index % (21*28)) // 28]
+    jong = JONGS[s_index % 28]
+    return (cho,jung,jong)
+
+def compose(cho,jung,jong):
+    try:
+        ci = CHOS.index(cho)
+        ji = JUNGS.index(jung)
+        ji2 = JONGS.index(jong)
+    except ValueError:
+        return None
+    code = 0xAC00 + (ci*21 + ji)*28 + ji2
+    return chr(code)
+
+def is_vowel_initial(ch):
+    cho,jung,jong = decompose(ch)
+    return cho == "ㅇ" and jung != ""
+
+def strip_jong(ch):
+    cho,jung,jong = decompose(ch)
+    if jong=="":
+        return ch
+    return compose(cho,jung,"") or ch
+
+# -------------------------
+# 토큰화 (정규표현식 기반)
+# -------------------------
+# 한글+영어+숫자+구두점 분리
+TOKEN_RE = re.compile(r"[가-힣]+|[A-Za-z0-9]+|[.,!?;:()\"'`]+|\s+")
+
+def tokenize(text):
+    text = unicodedata.normalize("NFC", text)
+    parts = TOKEN_RE.findall(text)
+    # 필터: 공백 제외, 단일 공백은 제거
+    tokens = [p for p in parts if not p.isspace()]
+    return tokens
+
+# -------------------------
+# 엄밀한 불규칙 복원 함수 (우선 적용)
+# -------------------------
+def restore_irregular_rigorous(stem, eomi="", irregular=None, debug=False):
+    """
+    stem: 조사/어미 제거 후의 어간 (문자열)
+    eomi: 붙은 어미(없으면 "")
+    irregular: 사전 dict
+    """
+    if not stem:
+        return stem
+    irregular = irregular or load_irregular()
+    eomi_first = eomi[0] if eomi else ""
+    eomi_is_vowel = bool(eomi_first and is_vowel_initial(eomi_first))
+
+    # 편의를 위해 flat candidate lists by rule
+    s_list = irregular.get("ㅅ불규칙", [])
+    d_list = irregular.get("ㄷ불규칙", [])
+    b_list = irregular.get("ㅂ불규칙", [])
+    r_list = irregular.get("르불규칙", [])
+    u_list = irregular.get("우불규칙", [])
+    y_list = irregular.get("여불규칙", [])
+    h_list = irregular.get("ㅎ불규칙", [])
+
+    # 0) 직접 사전 매핑 우선(예외/불규칙 활용형을 사전으로 관리하는 방식)
+    # 예: '하얘' 같은 활용형이 그대로 키로 있으면 바로 반환
+    # (사용자가 irregular.json에 활용형->원형 매핑을 넣을 수도 있음)
+    if isinstance(irregular, dict):
+        # Check for reverse mapping stored as e.g. {"ACTUAL": {"하얘": "하얗다"}} 가능성은 열어둠
+        reverse = irregular.get("_reverse", {})
+        if reverse and stem in reverse:
+            if debug: print("[DEBUG] reverse map hit:", stem, "->", reverse[stem])
+            return reverse[stem]
+
+    # 1) ㅅ 불규칙: base ending with ㅅ + 모음 어미 앞에서 ㅅ 탈락
+    for base in s_list:
+        if not base.endswith("다"): continue
+        base_stem = base[:-1]  # '짓다'->'짓'
+        last = base_stem[-1]
+        cho,jung,jong = decompose(last)
+        if jong == "ㅅ" and eomi_is_vowel:
+            expected = base_stem[:-1] + (compose(cho,jung,"") or last)  # '짓'->'지'
+            if debug: print("[DEBUG] ㅅcand", base, expected, stem)
+            if stem == expected:
+                return base
+
+    # 2) ㄷ 불규칙: 종성 ㄷ -> 모음 앞에서 ㄹ로 변화 (걷다->걸어, 듣다->들어)
+    for base in d_list:
+        if not base.endswith("다"): continue
+        base_stem = base[:-1]
+        last = base_stem[-1]
+        cho,jung,jong = decompose(last)
+        if jong == "ㄷ" and eomi_is_vowel:
+            # expected = base_stem with last jong replaced by ㄹ (if possible)
+            cand_last = compose(cho,jung,"ㄹ") or last
+            expected = base_stem[:-1] + cand_last
+            if debug: print("[DEBUG] ㄷcand", base, expected, stem)
+            if stem == expected:
+                return base
+            # 듣다->들 (special): if stem startswith '들' and base is '듣다'
+            if base_stem == "듣" and stem.startswith("들"):
+                return base
+
+    # 3) ㅂ 불규칙: 종성 ㅂ -> 모음 앞에서 우/오/와 등
+    for base in b_list:
+        if not base.endswith("다"): continue
+        base_stem = base[:-1]
+        last = base_stem[-1]
+        cho,jung,jong = decompose(last)
+        if jong == "ㅂ" and eomi_is_vowel:
+            core = base_stem[:-1] + (compose(cho,jung,"") or last)
+            cands = [core + "우", core + "오", core + "와", core + "워"]
+            if debug: print("[DEBUG] ㅂcand", base, core, cands, stem)
+            if any(stem == c for c in cands) or any(stem.startswith(c) for c in cands):
+                return base
+            # 예외: '도우니' -> '돕다' (stem='도우')
+            if stem.startswith(core) and base_stem.startswith(core):
+                return base
+
+    # 4) 르 불규칙: 마지막 음절 '르' -> 모음 앞에서 'ㄹ'첨가 + 모음 변동
+    for base in r_list:
+        if not base.endswith("다"): continue
+        base_stem = base[:-1]
+        # detect last syllable '르' pattern: 초성 ㄹ, 중성 ㅡ
+        last = base_stem[-1]
+        cho,jung,jong = decompose(last)
+        if cho == "ㄹ" and jung == "ㅡ" and eomi_is_vowel:
+            prefix = base_stem[:-1]
+            # expected: prefix + 'ㄹ'+(eomi's jung)
+            if eomi_first:
+                echo, ejung, ejong = decompose(eomi_first)
+                if ejung:
+                    new = compose("ㄹ", ejung, "")
+                    cand = prefix + (new or "")
+                    if debug: print("[DEBUG] 르cand", base, cand, stem)
+                    if stem.startswith(cand):
+                        return base
+            # common heuristics
+            heuristics = [prefix + "흘", prefix + "빨", prefix + "몰"]
+            if any(stem.startswith(h) for h in heuristics):
+                return base
+
+    # 5) 우불규칙 (푸다->퍼 등) - 특수사전 기반으로 다루는 편이 안전
+    for base in u_list:
+        if base.endswith("다"):
+            base_stem = base[:-1]
+            if base_stem.endswith("푸") and (stem == base_stem[:-1]+"퍼" or stem.startswith(base_stem[:-1]+"퍼")):
+                return base
+
+    # 6) 여/하 불규칙: 하다->해/했
+    # '하다'는 널리 쓰이는 패턴으로, stem이 '해' or '했' or '하였' 등일 때 복원
+    if "하다" in sum([irregular.get(k,[]) for k in irregular], []):
+        if stem.startswith("해") or stem.startswith("했") or stem.startswith("하였"):
+            return "하다"
+
+    # 7) ㅎ 불규칙: 사전 매핑(핵심어 기반)
+    h_map = {
+        "하얘":"하얗다","하얬":"하얗다","하얘요":"하얗다",
+        "노래":"노랗다","노랬":"노랗다","노래요":"노랗다",
+        "그래":"그렇다","그랬":"그렇다","그래요":"그렇다"
+    }
+    if stem in h_map:
+        return h_map[stem]
+    # 좀 더 일반적으로 '노래'처럼 '노'+'래' 구성이면 '노랗다' 후보 고려
+    for base in h_list:
+        if base.endswith("다"):
+            bstem = base[:-1]
+            # if stem starts with first two letters of bstem's first syllable mapping heuristics
+            if len(bstem)>=2 and stem.startswith(bstem[0:2]):
+                return base
+
+    # 8) 과거형(었/았) 복원: '지었'->'짓다', '갔'->'가다'
+    if stem.endswith("었") or stem.endswith("았"):
+        key = stem[:-1]  # '지었'->'지'
+        # scan candidates for ones starting with key
+        flat = sum([irregular.get(k,[]) for k in irregular], [])
+        for base in flat:
+            if base.startswith(key):
+                return base
+        if key == "갔" or stem.startswith("갔"):
+            return "가다"
+
+    # 9) fallback: flat candidate exact base_stem match
+    flat = sum([irregular.get(k,[]) for k in irregular], [])
+    for base in flat:
+        if stem == base[:-1]:
+            return base
+
+    # 못 찾으면 원래 반환
+    return stem
+
+
+# -------------------------
+#복합 어미를 세분화한다.
+# -------------------------
+"""
+def decompose_eomi(eomi):
+    if eomi in ("었다", "았다"):
+        return [eomi[:-1], "다"]  # 었 + 다 / 았 + 다
+    elif eomi.endswith("다") and len(eomi) > 1:
+        return [eomi[:-1], "다"]  # 겠다 → 겠 + 다
+    else:
+        return [eomi]
+"""
+def decompose_eomi(eomi):
+    if not eomi:
+        return []
+
+    parts = []
+
+    # 1) EP 선어말 어미
+    ep_list = ["했", "었", "았"]
+    for ep in sorted(ep_list, key=len, reverse=True):
+        if eomi.startswith(ep):
+            parts.append(ep)
+            eomi = eomi[len(ep):]
+            break
+
+    # 2) EC 연결 어미
+    ec_list = ["니", "냐", "자", "고", "면서", "라", "지만", "까"]
+    while True:
+        matched = False
+        for ec in sorted(ec_list, key=len, reverse=True):
+            if eomi.startswith(ec):
+                parts.append(ec)
+                eomi = eomi[len(ec):]
+                matched = True
+                break
+        if not matched:
+            break
+
+    # 3) EF 종결 어미
+    ef_map = {
+        "습니다": ["습","니다"],
+        "습니까": ["습","니까","다"],
+        "어요": ["어","요"],
+        "아요": ["아","요"],
+        "다": ["다"],
+        "요": ["요"]
+    }
+    while eomi:
+        matched = False
+        for ef in sorted(ef_map.keys(), key=len, reverse=True):
+            if eomi.startswith(ef):
+                parts.extend(ef_map[ef])
+                eomi = eomi[len(ef):]
+                matched = True
+                break
+        if not matched:
+            # 남은 부분은 그대로 추가
+            parts.append(eomi)
+            break
+
+    return parts
+
+
+
+# -------------------------
+# 분석 파이프라인(토큰화 -> 불규칙 우선 -> affix 검사)
+# -------------------------
+def analyze_sentence(sentence, irregular=None, debug=False):
+    irregular = irregular or load_irregular()
+    tokens = tokenize(sentence)
+    results = []
+    # 우리가 우선 적용할 것은 '불규칙 복원' — 조사/어미 겉보기보다 불규칙이 먼저 의심되면 우선 복원
+    # 따라서 각 토큰에 대해: 1) 가능한 affix 후보들(어미/조사)를 길이순으로 생성 -> 먼저 불규칙 체크
+    # 간단한 affix lists (실무: 외부 파일로 대체)
+    eomi_candidates = ["었","았","어","아","요","습니다","다","니","는","ㄴ다","는다","어요","습니다","다"]
+    josa_candidates = ["은","는","이","가","를","을","에","에서","으로","로","와","과","도","만","와","과","께","께서"]
+
+    # sort by length desc to match longer affixes first
+    eomi_candidates = sorted(set(eomi_candidates), key=len, reverse=True)
+    josa_candidates = sorted(set(josa_candidates), key=len, reverse=True)
+
+    for t in tokens:
+        # skip punctuation
+        if re.fullmatch(r"[.,!?;:()\"'`]+", t):
+            results.append({"token":t,"type":"punct","stem":t,"affix":None})
+            continue
+
+        matched = False
+        # try eomi/josa splits by trying affix lengths (including none)
+        # build candidate splits
+        splits = []
+        max_affix_len = max([len(x) for x in eomi_candidates+josa_candidates])
+        # try from longer to shorter
+        L = len(t)
+        for l in range(min(max_affix_len, L), 0, -1):
+            head = t[:-l]
+            tail = t[-l:]
+            splits.append((head, tail))
+
+        # also include full token as head (no affix)
+        splits.append((t, ""))
+
+        # First pass: for each split, check if tail looks like known affix and whether stem + tail triggers irregular
+        for head, tail in splits:
+            if head=="":
+                continue
+            # check if tail is likely affix (in eomi or josa)
+            tail_candidate = tail
+            if tail_candidate in eomi_candidates or tail_candidate in josa_candidates:
+                # check irregular on head with tail as eomi
+                restored = restore_irregular_rigorous(head, tail_candidate, irregular, debug=debug)
+                if restored != head:
+                    # found irregular restoration -> prefer this split
+                    typ = "eomi" if tail_candidate in eomi_candidates else "josa"
+                    results.append({"token":t,"stem":restored,"affix":tail_candidate,"type":typ})
+                    matched = True
+                    if debug: print(f"[PREFERRED SPLIT] {t} -> {restored}+{tail_candidate}")
+                    break
+        if matched:
+            continue
+
+        # Second pass: standard affix detection (longest match)
+        for aff in eomi_candidates:
+            if t.endswith(aff) and len(t) > len(aff):
+                head = t[:-len(aff)]
+                restored = restore_irregular_rigorous(head, aff, irregular, debug=debug)
+                aff_parts = decompose_eomi(aff) ######################################
+                #results.append({"token":t,"stem":restored,"affix":aff,"type":"eomi"})
+                results.append({"token":t,"stem":restored,"affix":aff_parts,"type":"eomi"}) #########
+                matched = True
+                break
+        if matched: continue
+        for aff in josa_candidates:
+            if t.endswith(aff) and len(t) > len(aff):
+                head = t[:-len(aff)]
+                restored = restore_irregular_rigorous(head, aff, irregular, debug=debug)
+                results.append({"token":t,"stem":restored,"affix":aff,"type":"josa"})
+                matched = True
+                break
+        if matched: continue
+
+        # fallback: try irregular with empty affix
+        restored = restore_irregular_rigorous(t, "", irregular, debug=debug)
+        if restored != t:
+            results.append({"token":t,"stem":restored,"affix":None,"type":"word"})
+            continue
+
+        # default: raw word
+        results.append({"token":t,"stem":t,"affix":None,"type":"word"})
+    return results
+
+
+# -------------------------
+# 품사 간단 매핑
+# -------------------------
+POS_TAGS = {
+    "word":"NNG",
+    "verb":"VV",
+}
+
+JOSA_POS = {
+    "는":"JX","은":"JX","도":"JX","만":"JX",
+    "을":"JKO","를":"JKO","이":"JKS","가":"JKS"
+}
+
+EOMI_POS = {
+    "었":"EP","았":"EP","했":"EP","니":"EC","냐":"EC","고":"EC","면서":"EC",
+    "라":"EC","지만":"EC","까":"EC","다":"EF","요":"EF","습":"EP","니다":"EF","니까":"EC"
+}
+
+
+
+# -------------------------
+# 형태소 변환
+# -------------------------
+def to_morphemes(token_dict):
+    token = token_dict["token"]
+    stem = token_dict["stem"]
+    affix = token_dict["affix"]
+    typ = token_dict["type"]
+
+    morphemes = []
+
+    if typ == "word":
+        morphemes.append((stem, POS_TAGS.get("word", "NNG")))
+
+    elif typ == "josa":
+        morphemes.append((stem,POS_TAGS.get("word","NNG")))
+        affix_list = affix if isinstance(affix, list) else [affix]
+        for a in affix_list:
+            pos = JOSA_POS.get(a,"JX")
+            morphemes.append((a, pos))
+
+    elif typ == "eomi":
+        morphemes.append((stem,POS_TAGS.get("verb","VV")))
+        affix_list = [a for a in (affix if isinstance(affix,list) else [affix]) if a]
+        for a in affix_list:
+            pos = EOMI_POS.get(a, "EP" if a != "다" else "EF")
+            morphemes.append((a,pos))
+    return morphemes
+
+
+def format_result(results):
+    lines = []
+    for r in results:
+        morphemes = to_morphemes(r)
+        ms = " + ".join([f"{m}/{p}" for m,p in to_morphemes(r)])
+        lines.append(f"{r['token']} -> {ms}")
+    return "\n".join(lines)
+
+
+# -------------------------
+# 간단 테스트 스크립트
+# -------------------------
+if __name__ == "__main__":
+    irr = load_irregular()
+    tests = [
+        "걷어", "걸어", "도와", "도우니", "지어", "지었다", "흘러", "빨라",
+        "퍼", "해도", "하얘", "노래", "그래", "갔어요", "들어요", "요리했다"
+    ]
+    print("DATA_DIR:", BASE_DIR)
+    for t in tests:
+        out = analyze_sentence(t, irr, debug=False)
+        #print(t, "->", out)
+        print(format_result(out))   # 여기서 딕셔너리 대신 포맷된 문자열 출력
+
+    print("대화형 테스트 (q to quit)")
+    while True:
+        s = input("입력> ")
+        if not s or s.strip().lower()=="q": break
+        #print(analyze_sentence(s, irr, debug=True))
+        out = analyze_sentence(s, irr, debug=True)
+        print(format_result(out))   # 여기서도 format_result 사용

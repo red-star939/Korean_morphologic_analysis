@@ -1,0 +1,107 @@
+기존 x4 배치 내용
+
+@echo off
+chcp 65001 >nul
+echo [INFO] Setup 시작...
+
+:: 1. 가상환경 확인 및 생성
+if not exist venv311 (
+    echo [INFO] 가상환경 venv311 생성 중...
+    python -m venv venv311
+) else (
+    echo [INFO] 가상환경 venv311 이미 존재. 기존 환경 사용
+)
+
+:: 2. codes 폴더 생성 (venv311과 같은 위치)
+if not exist codes (
+    echo [INFO] codes 폴더 생성 중...
+    mkdir codes
+) else (
+    echo [INFO] codes 폴더 이미 존재. 생성 건너뜀
+)
+
+:: 3. startup.py 생성 (내용 포함)
+set STARTUP_FILE=%cd%\venv311\startup.py
+echo [INFO] startup.py 생성 중...
+> "%STARTUP_FILE%" echo import os
+>> "%STARTUP_FILE%" echo.
+>> "%STARTUP_FILE%" echo CODES_DIR = os.path.abspath("codes")
+>> "%STARTUP_FILE%" echo if not os.path.exists(CODES_DIR):
+>> "%STARTUP_FILE%" echo.    os.makedirs(CODES_DIR)
+>> "%STARTUP_FILE%" echo.
+>> "%STARTUP_FILE%" echo code_blocks = {}
+>> "%STARTUP_FILE%" echo.
+>> "%STARTUP_FILE%" echo def ab(name):
+>> "%STARTUP_FILE%" echo.    print(f"[블록 입력 모드] '{name}' 작성 (끝낼 때 Ctrl+Z + Enter)")
+>> "%STARTUP_FILE%" echo.    lines = []
+>> "%STARTUP_FILE%" echo.    while True:
+>> "%STARTUP_FILE%" echo.        try:
+>> "%STARTUP_FILE%" echo.            line = input()
+>> "%STARTUP_FILE%" echo.        except EOFError:
+>> "%STARTUP_FILE%" echo.            break
+>> "%STARTUP_FILE%" echo.        lines.append(line)
+>> "%STARTUP_FILE%" echo.    code_blocks[name] = "\\n".join(lines)
+>> "%STARTUP_FILE%" echo.    print(f"[블록 완료] {name}")
+>> "%STARTUP_FILE%" echo.
+>> "%STARTUP_FILE%" echo def abss(names):
+>> "%STARTUP_FILE%" echo.    for name in names:
+>> "%STARTUP_FILE%" echo.        ab(name)
+>> "%STARTUP_FILE%" echo.
+>> "%STARTUP_FILE%" echo def s(name, filename):
+>> "%STARTUP_FILE%" echo.    if name not in code_blocks:
+>> "%STARTUP_FILE%" echo.        print(f"[오류] 블록 '{name}' 존재하지 않습니다.")
+>> "%STARTUP_FILE%" echo.        return
+>> "%STARTUP_FILE%" echo.    filepath = os.path.join(CODES_DIR, filename)
+>> "%STARTUP_FILE%" echo.    with open(filepath, "w", encoding="utf-8") as f:
+>> "%STARTUP_FILE%" echo.        f.write(code_blocks[name] + "\\n")
+>> "%STARTUP_FILE%" echo.    print(f"[저장 완료] {filepath}")
+>> "%STARTUP_FILE%" echo.
+>> "%STARTUP_FILE%" echo def ss(mapping):
+>> "%STARTUP_FILE%" echo.    for name, filename in mapping.items():
+>> "%STARTUP_FILE%" echo.        s(name, filename)
+>> "%STARTUP_FILE%" echo.
+>> "%STARTUP_FILE%" echo def r(filename):
+>> "%STARTUP_FILE%" echo.    filepath = os.path.join(CODES_DIR, filename)
+>> "%STARTUP_FILE%" echo.    if not os.path.exists(filepath):
+>> "%STARTUP_FILE%" echo.        print(f"[오류] '{filename}' 파일이 codes 폴더에 존재하지 않습니다.")
+>> "%STARTUP_FILE%" echo.        return
+>> "%STARTUP_FILE%" echo.    print(f"[실행] {filename}")
+>> "%STARTUP_FILE%" echo.    with open(filepath, "r", encoding="utf-8") as f:
+>> "%STARTUP_FILE%" echo.        code = f.read()
+>> "%STARTUP_FILE%" echo.    code = code.replace("\\n", "\n")
+>> "%STARTUP_FILE%" echo.    exec(code, globals())
+echo [INFO] startup.py 생성 및 내용 작성 완료
+
+:: 4. PYTHONSTARTUP 환경변수 등록
+setx PYTHONSTARTUP "%STARTUP_FILE%" >nul
+echo [INFO] PYTHONSTARTUP 등록 완료
+
+:: 5. run.bat 생성
+set RUN_FILE=%cd%\run.bat
+
+echo @echo off > "%RUN_FILE%"
+echo REM UTF-8 코드페이지로 변경 (한글 깨짐 방지) >> "%RUN_FILE%"
+echo chcp 65001 >> "%RUN_FILE%"
+echo. >> "%RUN_FILE%"
+
+echo REM venv311 가상환경 활성화 >> "%RUN_FILE%"
+echo IF EXIST venv311\Scripts\activate ( >> "%RUN_FILE%"
+echo     call venv311\Scripts\activate >> "%RUN_FILE%"
+echo     echo [INFO] venv311 가상환경 활성화 완료 >> "%RUN_FILE%"
+echo ) ELSE ( >> "%RUN_FILE%"
+echo     echo [ERROR] venv311 가상환경을 찾을 수 없습니다. >> "%RUN_FILE%"
+echo     echo [INFO] 먼저 setup_env.bat을 실행하세요. >> "%RUN_FILE%"
+echo     pause >> "%RUN_FILE%"
+echo     exit /b >> "%RUN_FILE%"
+echo ) >> "%RUN_FILE%"
+echo. >> "%RUN_FILE%"
+
+echo REM Python 인터프리터 실행 >> "%RUN_FILE%"
+echo python -i >> "%RUN_FILE%"
+echo REM Python 종료 후 자동으로 가상환경 비활성화 >> "%RUN_FILE%"
+echo deactivate >> "%RUN_FILE%"
+echo echo [INFO] Python 종료. 가상환경 비활성화 완료. >> "%RUN_FILE%"
+echo pause >> "%RUN_FILE%"
+
+echo [INFO] Setup 완료!
+pause

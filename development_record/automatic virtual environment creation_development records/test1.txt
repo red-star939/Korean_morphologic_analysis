@@ -1,0 +1,104 @@
+@echo off
+REM =========================================
+REM 1. UTF-8 코드페이지
+REM =========================================
+chcp 65001
+
+REM =========================================
+REM 2. 가상환경 생성/존재 확인
+REM =========================================
+IF NOT EXIST venv311 (
+	echo [INFO] 가상환경 venv311 생성 중...
+	python -m venv venv311
+) ELSE (
+	echo [INFO] 가상환경 venv311 이미 존재. 기존 환경 사용
+)
+
+REM =========================================
+REM 3. codes 폴더 생성
+REM =========================================
+IF NOT EXIST codes (
+	mkdir codes
+	echo [INFO] codes 폴더 생성 완료
+)
+
+REM =========================================
+REM 4. startup.py 생성/업데이트 (venv311 안)
+REM =========================================
+set STARTUP_FILE=%CD%\venv311\startup.py
+
+(
+echo	import os
+echo	CODES_DIR = os.path.abspath("codes")
+echo	if not os.path.exists(CODES_DIR):
+echo.		os.makedirs(CODES_DIR)
+echo.
+echo	code_blocks = {}
+echo.
+echo	def add_block(name):
+echo.		print(f"[블록 입력 모드] '{name}' 작성 (끝낼 때 빈 줄 입력)")
+echo.		lines = []
+echo.		while True:
+echo.			line = input()
+echo.			if line.strip() == "":
+echo.				break
+echo.			lines.append(line)
+echo.		code_blocks[name] = "\n".join(lines)
+echo.		print(f"[블록 완료] {name}")
+echo.
+echo	def add_blocks(names):
+echo.		for name in names:
+echo.			add_block(name)
+echo.
+echo	def save_block(name, filename):
+echo.		if name not in code_blocks:
+echo.			print(f"[오류] 블록 '{name}' 존재하지 않습니다.")
+echo.			return
+echo.		filepath = os.path.join(CODES_DIR, filename)
+echo.		with open(filepath, "w", encoding="utf-8") as f:
+echo.			f.write(code_blocks[name] + "\n")
+echo.		print(f"[저장 완료] {filepath}")
+echo.
+echo	def save_blocks(mapping):
+echo.		for name, filename in mapping.items():
+echo.		save_block(name, filename)
+echo.
+echo	def run_code(filename):
+echo.		filepath = os.path.join(CODES_DIR, filename)
+echo.		if not os.path.exists(filepath):
+echo.			print(f"[오류] '{filename}' 파일이 codes 폴더에 존재하지 않습니다.")
+echo.			return
+echo.		print(f"[실행] {filename}")
+echo.		with open(filepath, "r", encoding="utf-8") as f:
+echo.			code = f.read()
+echo.		exec(code, globals())
+) > "%STARTUP_FILE%"
+
+REM 파일 생성 확인
+IF EXIST "%STARTUP_FILE%" (
+	echo [INFO] startup.py 생성 완료 (venv311 안)
+) ELSE (
+	echo [ERROR] startup.py 생성 실패
+)
+
+REM =========================================
+REM 5. PYTHONSTARTUP 등록 (조건부)
+REM =========================================
+IF "%PYTHONSTARTUP%"=="" (
+	setx PYTHONSTARTUP "%STARTUP_FILE%"
+	echo [INFO] PYTHONSTARTUP 등록 완료
+) ELSE (
+	echo [INFO] PYTHONSTARTUP 이미 등록되어 있음. 건너뜀
+)
+
+
+REM =========================================
+REM 6. 가상환경 활성화
+REM =========================================
+call venv311\Scripts\activate
+
+
+REM =========================================
+REM 7. Python 인터프리터 실행
+REM =========================================
+python

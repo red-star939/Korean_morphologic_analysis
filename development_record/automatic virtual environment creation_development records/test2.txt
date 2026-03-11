@@ -1,0 +1,147 @@
+@echo off
+chcp 65001 >nul
+echo [INFO] Setup 시작...
+
+:: 1. 가상환경 확인 및 생성
+if not exist venv311 (
+    echo [INFO] 가상환경 venv311 생성 중...
+    python -m venv venv311
+) else (
+    echo [INFO] 가상환경 venv311 이미 존재. 기존 환경 사용
+)
+
+:: 2. codes 폴더 생성 (venv311과 같은 위치)
+if not exist codes (
+    echo [INFO] codes 폴더 생성 중...
+    mkdir codes
+) else (
+    echo [INFO] codes 폴더 이미 존재. 생성 건너뜀
+)
+
+:: 3. startup.py 생성 (내용 포함)
+set STARTUP_FILE=%cd%\venv311\startup.py
+
+:: 상위 폴더 확인
+if not exist "%cd%\venv311" (
+    echo [ERROR] venv311 폴더가 존재하지 않습니다.
+    pause
+    exit /b
+)
+
+:: 파일 생성
+if not exist "%STARTUP_FILE%" (
+    copy NUL "%STARTUP_FILE%" >nul 2>nul
+)
+
+:: 파일 내용 추가
+(
+echo import os
+echo.
+echo CODES_DIR = os.path.abspath("codes")
+echo if not os.path.exists(CODES_DIR):
+echo.    os.makedirs(CODES_DIR)
+echo.
+echo code_blocks = {}
+echo.
+echo def ab(name):
+echo.    print(f"[블록 입력 모드] '{name}' 작성")
+echo.    print("명령어:")
+echo.    print("  /edit <줄번호> <내용> : 해당 줄 수정")
+echo.    print("  /del <줄번호> : 해당 줄 삭제")
+echo.    print("  /show : 현재 블록 확인")
+echo.    print("Ctrl+Z + Enter로 종료")
+echo.
+echo.    lines = []
+echo.    while True:
+echo.        try:
+echo.            line = input(f"{len(lines)+1}> ")
+echo.        except EOFError:
+echo.            break
+echo.
+echo.        if line.startswith("/edit "):
+echo.            parts = line.split(" ", 2)
+echo.            if len(parts) == 3 and parts[1].isdigit():
+echo.                idx = int(parts[1])-1
+echo.                if 0 <= idx < len(lines):
+echo.                    lines[idx] = parts[2]
+echo.            continue
+echo.        elif line.startswith("/del "):
+echo.            parts = line.split(" ", 1)
+echo.            if len(parts) == 2 and parts[1].isdigit():
+echo.                idx = int(parts[1])-1
+echo.                if 0 <= idx < len(lines):
+echo.                    lines.pop(idx)
+echo.            continue
+echo.        elif line.strip() == "/show":
+echo.            for i, l in enumerate(lines):
+echo.                print(f"{i+1}: {l}")
+echo.            continue
+echo.
+echo.        lines.append(line)
+echo.
+echo.    code_blocks[name] = "\n".join(lines)
+echo.    print(f"[블록 완료] {name}")
+echo.
+echo def abss(names):
+echo.    for name in names:
+echo.        ab(name)
+echo.
+echo def s(name, filename):
+echo.    if name not in code_blocks:
+echo.        print(f"[오류] 블록 '{name}' 존재하지 않습니다.")
+echo.        return
+echo.    filepath = os.path.join(CODES_DIR, filename)
+echo.    with open(filepath, "w", encoding="utf-8") as f:
+echo.        f.write(code_blocks[name] + "\n")
+echo.    print(f"[저장 완료] {filepath}")
+echo.
+echo def ss(mapping):
+echo.    for name, filename in mapping.items():
+echo.        s(name, filename)
+echo.
+echo def r(filename):
+echo.    filepath = os.path.join(CODES_DIR, filename)
+echo.    if not os.path.exists(filepath):
+echo.        print(f"[오류] '{filename}' 파일이 codes 폴더에 존재하지 않습니다.")
+echo.        return
+echo.    print(f"[실행] {filename}")
+echo.    with open(filepath, "r", encoding="utf-8") as f:
+echo.        code = f.read()
+echo.    code = code.replace("\\n", "\n")
+echo.    exec(code, globals())
+) > "%STARTUP_FILE%"
+echo [INFO] startup.py 생성 및 내용 작성 완료
+
+:: 4. PYTHONSTARTUP 환경변수 등록
+setx PYTHONSTARTUP "%STARTUP_FILE%" >nul
+echo [INFO] PYTHONSTARTUP 등록 완료
+
+:: 5. run.bat 생성
+set RUN_FILE=%cd%\run.bat
+
+echo @echo off > "%RUN_FILE%"
+echo REM UTF-8 코드페이지로 변경 (한글 깨짐 방지) >> "%RUN_FILE%"
+echo chcp 65001 >> "%RUN_FILE%"
+echo. >> "%RUN_FILE%"
+
+echo REM venv311 가상환경 활성화 >> "%RUN_FILE%"
+echo IF EXIST venv311\Scripts\activate ( >> "%RUN_FILE%"
+echo     call venv311\Scripts\activate >> "%RUN_FILE%"
+echo     echo [INFO] venv311 가상환경 활성화 완료 >> "%RUN_FILE%"
+echo ) ELSE ( >> "%RUN_FILE%"
+echo     echo [ERROR] venv311 가상환경을 찾을 수 없습니다. >> "%RUN_FILE%"
+echo     echo [INFO] 먼저 setup_env.bat을 실행하세요. >> "%RUN_FILE%"
+echo     pause >> "%RUN_FILE%"
+echo     exit /b >> "%RUN_FILE%"
+echo ) >> "%RUN_FILE%"
+echo. >> "%RUN_FILE%"
+
+echo REM Python 인터프리터 실행 >> "%RUN_FILE%"
+echo python -i >> "%RUN_FILE%"
+echo REM Python 종료 후 자동으로 가상환경 비활성화 >> "%RUN_FILE%"
+echo deactivate >> "%RUN_FILE%"
+echo echo [INFO] Python 종료. 가상환경 비활성화 완료. >> "%RUN_FILE%"
+echo pause >> "%RUN_FILE%"
+
+echo [INFO] Setup 완료!
+pause
